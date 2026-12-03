@@ -1,0 +1,18 @@
+name: AI Security Review
+
+on:
+  pull_request:
+    types: [opened, labeled, synchronize]
+  pull_request_review:
+    types: [submitted]
+
+
+jobs:
+  PR-security-review:
+    if: github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.label.name == 'helix-scan' || (github.event_name == 'pull_request_review' && github.event.review.state == 'approved')
+    uses: carousell/security-pr-review-central/.github/workflows/security-review.yml@carousell-prod
+    with:
+      base_ref: ${{ github.event.pull_request.base.ref }}
+    secrets:
+      SEC_ANTHROPIC_API_KEY: ${{ secrets.SEC_ANTHROPIC_API_KEY }}
+      SEC_GH_PR_REVIEW_SLACK_WEBHOOK: ${{ secrets.SEC_GH_PR_REVIEW_SLACK_WEBHOOK }}
