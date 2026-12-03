@@ -3,6 +3,7 @@ package orion
 import (
 	"context"
 	"errors"
+	stdlog "log"
 	"net"
 	"net/http"
 	_ "net/http/pprof" // import pprof
@@ -19,11 +20,14 @@ import (
 	"github.com/carousell/Orion/utils"
 	"github.com/carousell/Orion/utils/errors/notifier"
 	"github.com/carousell/Orion/utils/log"
-	logg "github.com/go-kit/kit/log"
 	grpc_prometheus "github.com/grpc-ecosystem/go-grpc-prometheus"
 	newrelic "github.com/newrelic/go-agent"
 	stdopentracing "github.com/opentracing/opentracing-go"
-	zipkin "github.com/openzipkin-contrib/zipkin-go-opentracing"
+	zipkinot "github.com/openzipkin-contrib/zipkin-go-opentracing"
+	"github.com/openzipkin/zipkin-go"
+	"github.com/openzipkin/zipkin-go/reporter"
+	zipkinhttp "github.com/openzipkin/zipkin-go/reporter/http"
+	zipkinkafka "github.com/openzipkin/zipkin-go/reporter/kafka"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -154,7 +158,7 @@ func (n *newRelicInitializer) ReInit(svr Server) error {
 
 type zipkinInitializer struct {
 	tracer    stdopentracing.Tracer
-	collector zipkin.Collector
+	collector reporter.Reporter
 }
 
 func (z *zipkinInitializer) Init(svr Server) error {
@@ -164,38 +168,40 @@ func (z *zipkinInitializer) Init(svr Server) error {
 	zipkinAddr := svr.GetOrionConfig().ZipkinConfig.Addr
 	serviceName := svr.GetOrionConfig().OrionServerName
 	if zipkinAddr != "" {
-		logger := logg.NewJSONLogger(os.Stdout)
-		logger = logg.With(logger, "time", logg.DefaultTimestampUTC)
-		logger.Log("zipkin-addr", zipkinAddr)
+		logger := stdlog.New(os.Stdout, "zipkin ", stdlog.LstdFlags|stdlog.LUTC)
+		logger.Println("zipkin-addr", zipkinAddr)
 		var err error
 		if strings.HasPrefix(zipkinAddr, "http") {
-			z.collector, err = zipkin.NewHTTPCollector(
+			z.collector = zipkinhttp.NewReporter(
 				zipkinAddr,
-				zipkin.HTTPLogger(logger),
+				zipkinhttp.Logger(logger),
 			)
-			zipkin.HTTPBatchSize(1)
 		} else {
-			z.collector, err = zipkin.NewKafkaCollector(
+			z.collector, err = zipkinkafka.NewReporter(
 				strings.Split(zipkinAddr, ","),
-				zipkin.KafkaLogger(logger),
+				zipkinkafka.Logger(logger),
 			)
 		}
 		if err != nil {
-			logger.Log("err", err)
+			logger.Println("err", err)
 			return err
 		}
 
-		z.tracer, err = zipkin.NewTracer(
-			zipkin.NewRecorder(z.collector, true, utils.GetHostname(), serviceName),
-		)
+		endpoint, err := zipkin.NewEndpoint(serviceName, "")
 		if err != nil {
-			logger.Log("err", err)
+			logger.Println("err", err)
 			return err
 		}
+		nativeTracer, err := zipkin.NewTracer(z.collector, zipkin.WithLocalEndpoint(endpoint))
+		if err != nil {
+			logger.Println("err", err)
+			return err
+		}
+		z.tracer = zipkinot.Wrap(nativeTracer)
 		stdopentracing.SetGlobalTracer(z.tracer)
 		// close old collector
 		if oldCollector != nil {
-			go func(oldCollector zipkin.Collector) {
+			go func(oldCollector reporter.Reporter) {
 				// close old collector after 5 seconds
 				time.Sleep(time.Second * 5)
 				oldCollector.Close()
